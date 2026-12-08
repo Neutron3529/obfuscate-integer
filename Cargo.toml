@@ -1,6 +1,6 @@
 [package]
 name = "obfuscate-integer"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 authors = ["Neutron3529 <qweytr_1@163.com>"]
 description = "This is a crate which may stop most Cheat Engine (and other variants) program scanning for the relative address, and thus stop further modification."
@@ -16,8 +16,5 @@ forbid-unsafe = []
 overflow-checks = false     # Disable integer overflow checks.
 [profile.test]
 overflow-checks = false     # Disable integer overflow checks.
-
-[lib]
-edition = "2021"
 
 [dependencies]

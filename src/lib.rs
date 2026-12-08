@@ -1,6 +1,6 @@
 /*
     obfuscate integer -- against Cheat Engine Users.
-    Copyright (C) 2021  Neutron3529
+    Copyright (C) 2021 - 2026  Neutron3529
 
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -81,10 +81,10 @@
 //! thus, do not use Oi* or Ou* dealing massive calculations.
 //! for normal (e.g., gaming) use, that is acceptable.
 #![feature(specialization)]
-#![feature(box_syntax)]
+#![allow(incomplete_features)] // specialization is still unstable/incomplete; keep the lint quiet
 #![allow(overflowing_literals)]
 include!("custom_ai.rs");
-pub use crate::custom_ops::{CustomInitialize,CustomAssign};
+pub use crate::custom_ops::{CustomAssign, CustomInitialize};
 
 macro_rules! Oint_impl {
     ($SelfT:ident,$SelfE:ident,$ActualT:ty,$OET:ident)=>{
@@ -92,7 +92,7 @@ macro_rules! Oint_impl {
             use std::ops::*;
             use crate::custom_ops::{CustomInitialize,CustomAssign};
             #[cfg(not(feature = "forbid-unsafe"))]
-            static mut MAGIC:$ActualT=(7895123i128 | (7895123i128<<60)) as $ActualT;
+            static MAGIC:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new((7895123i128 | (7895123i128<<60)) as usize);
             #[doc = concat!(stringify!($SelfE)," is the basic storage unit of ",stringify!($SelfT))]
             /// it would prevent Cheat Engine from figure out what is changed, thus stop Cheat Engine
             /// modify the value.
@@ -129,16 +129,17 @@ macro_rules! Oint_impl {
                 fn _magic()->$ActualT{let a=();&a as *const () as $ActualT}
                 #[cfg(not(feature = "forbid-unsafe"))]
                 fn magic()->$ActualT{
-                    let c=unsafe {
-                        // SAFETY: MAGIC does not contains any useful data, thus could be a good RNG
-                        &mut MAGIC
-                    };
-                    let d=*c;
-                    *c=d*(d+1)*6+1;
-                    if d==*c{
-                        *c=Self::_magic()
-                    }
-                    d
+                    // MAGIC only serves as a changing salt value; the concrete number does not matter.
+                    // `AtomicUsize` with `Relaxed` ordering compiles to a plain load/store on all
+                    // mainstream targets, so this costs exactly as much as the old `static mut`
+                    // access did, while being fully sound (no `static_mut_refs` lint, no UB).
+                    use std::sync::atomic::Ordering::Relaxed;
+                    let c=MAGIC.load(Relaxed);
+                    let next=c.wrapping_mul(c.wrapping_add(1)).wrapping_mul(6).wrapping_add(1);
+                    // keep the original guard: if the sequence hits a fixed point, reseed from _magic
+                    let next=if next==c{Self::_magic() as usize}else{next};
+                    MAGIC.store(next,Relaxed);
+                    c as $ActualT
                 }
                 #[inline(always)]
                 fn new_basic(val:$ActualT)->Self{let m=Self::magic().wrapping_mul(val);Self::SS(m,val^m)}
@@ -187,7 +188,7 @@ macro_rules! Oint_impl {
                 }
                 #[inline(always)]
                 pub fn from_raw(tuple:($ActualT,$SelfE))->Self{
-                    Self{status:tuple.0,val:box tuple.1}
+                    Self{status:tuple.0,val: Box::new(tuple.1)}
                 }
                 #[inline(always)]
                 pub fn into_raw(self)->($ActualT,$SelfE){
@@ -375,62 +376,69 @@ macro_rules! Oint_impl {
         pub use $OET::{$SelfT,$SelfE};
     }
 }
-Oint_impl!{Oi8,Ei8,i8,oei8}
-Oint_impl!{Oi16,Ei16,i16,oei16}
-Oint_impl!{Oi32,Ei32,i32,oei32}
-Oint_impl!{Oi64,Ei64,i64,oei64}
-Oint_impl!{Oi128,Ei128,i128,oei128}
-Oint_impl!{Oisize,Eisize,isize,oeisize}
-Oint_impl!{Ou8,Eu8,u8,oeu8}
-Oint_impl!{Ou16,Eu16,u16,oeu16}
-Oint_impl!{Ou32,Eu32,u32,oeu32}
-Oint_impl!{Ou64,Eu64,u64,oeu64}
-Oint_impl!{Ou128,Eu128,u128,oeu128}
-Oint_impl!{Ousize,Eusize,usize,oeusize}
+Oint_impl! {Oi8,Ei8,i8,oei8}
+Oint_impl! {Oi16,Ei16,i16,oei16}
+Oint_impl! {Oi32,Ei32,i32,oei32}
+Oint_impl! {Oi64,Ei64,i64,oei64}
+Oint_impl! {Oi128,Ei128,i128,oei128}
+Oint_impl! {Oisize,Eisize,isize,oeisize}
+Oint_impl! {Ou8,Eu8,u8,oeu8}
+Oint_impl! {Ou16,Eu16,u16,oeu16}
+Oint_impl! {Ou32,Eu32,u32,oeu32}
+Oint_impl! {Ou64,Eu64,u64,oeu64}
+Oint_impl! {Ou128,Eu128,u128,oeu128}
+Oint_impl! {Ousize,Eusize,usize,oeusize}
 
 #[cfg(test)]
 mod tests {
     use crate::*;
     #[test]
     fn it_works() {
-        assert!(&Ou128::from_raw((1,Eu128::SS(1,2))) + Ou8::new(4).value() as u128==7);
-        assert!(0u8-Ou8::new(4).value()>0);
-        assert_eq!({cai!{
-            let _a=1;               // a normal statement
-            let mut a:i32 :=0;      // Custom Initialize (let mut a:i32 =CustomInitialize::custom_initialize())
-            a+=1;                   // stmt
-            assert_eq!(1,a);
-            for i in 0i32..1{
-                let j:i32 :=3;
-                assert_eq!(2,j-a+i)
-            }
-            a~2;                    // Custom Assign (bind to `~`)
-            if a==2{
-                let j:i32 :=1;
-                assert_eq!(3,a+j)
-            }
-            a.custom_assign(6i32);  // expr with no ending semicolon
-            if a==1i32{
-            }else{
-                let j:i32 :=2;
-                assert_eq!(4,a-j)
-            }
-            while a!=1{
-                a:=1;               // := could be used without let clause.
-                assert_eq!(a,1)
-            }
-            loop{
-                assert_eq!(6,a+5);
-                break {
-                    let b:i32 := 7 ;
-                    assert_eq!(7,b) ;
-                    b
+        assert!(&Ou128::from_raw((1, Eu128::SS(1, 2))) + Ou8::new(4).value() as u128 == 7);
+        assert!(0u8 - Ou8::new(4).value() > 0);
+        assert_eq!(
+            {
+                cai! {
+                    let _a=1;               // a normal statement
+                    let mut a:i32 :=0;      // Custom Initialize (let mut a:i32 =CustomInitialize::custom_initialize())
+                    a+=1;                   // stmt
+                    assert_eq!(1,a);
+                    for i in 0i32..1{
+                        let j:i32 :=3;
+                        assert_eq!(2,j-a+i)
+                    }
+                    a~2;                    // Custom Assign (bind to `~`)
+                    if a==2{
+                        let j:i32 :=1;
+                        assert_eq!(3,a+j)
+                    }
+                    a.custom_assign(6i32);  // expr with no ending semicolon
+                    if a==1i32{
+                    }else{
+                        let j:i32 :=2;
+                        assert_eq!(4,a-j)
+                    }
+                    while a!=1{
+                        a:=1;               // := could be used without let clause.
+                        assert_eq!(a,1)
+                    }
+                    let mut res = loop{
+                        assert_eq!(6,a+5);
+                        break {
+                            let b:Oi32 := 7 ;// test obfuscate_integer
+                            assert_eq!(7,b.value()) ;
+                            b
+                        }
+                    };
+                    assert_eq!(8,a + res.value());
+                    res~-a;
+                    assert_eq!(0,a + res.value());
+                    3 //if you really want cai! return something to an expression, using {cai!{...}}
+                       // fortunately, fn _()->_ already have the form fn _()->_  {cai!{...}}
                 }
-            }
-            assert_eq!(8,a+7);
-            3 //if you really want cai! return something to an expression, using {cai!{...}}
-               // fortunately, fn _()->_ already have the form fn _()->_  {cai!{...}}
-        }},3);
+            },
+            3
+        );
     }
 }
 /*

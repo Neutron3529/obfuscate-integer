@@ -1,6 +1,6 @@
 /*
     obfuscate integer -- against Cheat Engine Users.
-    Copyright (C) 2021  Neutron3529
+    Copyright (C) 2021 - 2026  Neutron3529
 
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -94,6 +94,29 @@ pub mod custom_ops {
         (while $t:tt $($tail:tt)*) => {
             cai!(@split_exp_block (while $t) => $($tail)*)
         };
+        // Value-preserving `break` (no tail): split the block at the LAST top-level `;`
+        // with a token walker. The statement prefix goes back through cai! in statement
+        // position (statement-shaped expansions are rejected in expression position),
+        // and the trailing segment re-emits as the break value. A one-pattern rule like
+        // `(break { $($pre:tt)* ; $last:expr })` is rejected by rustc ("local ambiguity":
+        // a tt repetition can also match the `;` itself), hence the walker. Must come
+        // BEFORE the with-tail rule, which would otherwise match an empty `$tail`.
+        (break { $($b:tt)* }) => {
+            cai!(@break_walk () () $($b)*)
+        };
+        // walker: on a top-level `;`, move the current segment into the prefix (the `;`
+        // stays in the prefix so cai!'s statement rules keep their separators)
+        (@break_walk ($($pre:tt)*) ($($cur:tt)*) ; $($rest:tt)*) => {
+            cai!(@break_walk ($($pre)* $($cur)* ;) () $($rest)*)
+        };
+        // walker: copy any other token into the current segment
+        (@break_walk ($($pre:tt)*) ($($cur:tt)*) $t:tt $($rest:tt)*) => {
+            cai!(@break_walk ($($pre)*) ($($cur)* $t) $($rest)*)
+        };
+        // walker done: `pre` holds the statement prefix, `cur` the trailing value segment
+        (@break_walk ($($pre:tt)*) ($($cur:tt)*) ) => {
+            break { cai!($($pre)*); $($cur)* }
+        };
         (break { $($b:tt)* } $($tail:tt)*) => {
             break { cai!($($b)*); };
             cai!($($tail)*)
@@ -116,6 +139,38 @@ pub mod custom_ops {
         ($($id:ident)+ $(: $type:ty)? : = $ex:expr; $($tail:tt)*) => {
             $($id)+ $(: $type)? = CustomInitialize::custom_initialize(cai!($ex));
             cai!($($tail)*)
+        };
+        // `let <ids>[: type]? = <expr>;` — the <expr> may contain cai! sugar (`:=`, `~`)
+        // nested inside its blocks (e.g. `let res = loop { ... break { let b:i32 := 7; b } };`).
+        // This rule MUST come before the `stmt` rule below: the `stmt`/`expr` fragment
+        // matchers parse ahead, choke on such sugar and surface a hard error, which would
+        // prevent any later rule from being tried. Matching here is pure token-tree level:
+        // the walker collects the rhs up to the first top-level `;` (nested `;` hide inside
+        // delimiter groups), then hands the rhs to `@expr_of` for expression-position-safe
+        // processing.
+        (let $($id:ident)+ $(: $type:ty)? = $($rest:tt)*) => {
+            cai!(@let_walk (let $($id)+ $(: $type)? =) () $($rest)*)
+        };
+        // walker: first top-level `;` ends the rhs; emit the let statement, recurse on the tail
+        (@let_walk ($($head:tt)*) ($($out:tt)*) ; $($tail:tt)*) => {
+            $($head)* cai!(@expr_of $($out)*);
+            cai!($($tail)*)
+        };
+        // walker: anything else is copied through verbatim
+        (@let_walk ($($head:tt)*) ($($out:tt)*) $t:tt $($rest:tt)*) => {
+            cai!(@let_walk ($($head)*) ($($out)* $t) $($rest)*)
+        };
+        // `@expr_of`: process a `let` rhs as a single expression.
+        // A `loop { ... }` body is a statement sequence; cai! processes it in statement
+        // position (the trailing `;` keeps the inner `cai!` call out of expression
+        // position, where a statement-shaped expansion would be rejected). The loop's
+        // value flows out through `break { ... }`.
+        (@expr_of loop { $($b:tt)* }) => {
+            loop { cai!($($b)*); }
+        };
+        // any other rhs is already valid Rust (no cai! sugar in it): pass through verbatim.
+        (@expr_of $($t:tt)*) => {
+            $($t)*
         };
         ($st:stmt; $($tail:tt)*) => {
             $st
