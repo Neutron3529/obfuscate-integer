@@ -1,0 +1,9 @@
+[package]
+name = "cia"
+version = "0.0.1"
+edition = "2024"
+description = "Custom Initialize & Assign traits (stable, no feature gates) with blanket fallback impls; re-exports the cai! / #[cia] sugar macros"
+license-file = "../LICENSE"
+
+[dependencies]
+cia_macros = { version = "0.0.1", path = "../cia_macros" }

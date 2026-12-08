@@ -21,13 +21,76 @@
 //! e.g., `Oi32` is actually an obfuscate `i32`
 //! actually for most Cheat Engine user, it is difficult even modify a very simple program with Oi32
 //! # license: GPL-v3 or later
+//! # Using the `:=` / `~` sugar (`cai!` today, `#[cia]` / `#![cia]` reserved)
+//!
+//! Since 0.2.0 the old `macro_rules!` `cai!` is replaced by hand-written proc
+//! macros (crate `cia_macros`), re-exported here and forwarded by the `cia`
+//! trait crate.
+//!
+//! ## `cai! { ... }` -- works today
+//!
+//! Write sugar statements inside `cai! { ... }`; the two traits are made
+//! available for you, with no manual `use`:
+//!
+//! ```
+//! use obfuscate_integer::cai;
+//!
+//! fn main() {
+//!     let hp = {
+//!         cai! {
+//!             let mut v: i32 := 100; // `:=` -> CustomInitialize::custom_initialize
+//!             v ~ 5;                 // `~`  -> CustomAssign::custom_assign
+//!             v
+//!         }
+//!     };
+//!     assert_eq!(hp, 5);
+//! }
+//! ```
+//!
+//! **`cia` must be a direct dependency.** The expansion references the traits
+//! as `::cia::...`, and Rust only puts *direct* dependencies in the extern
+//! prelude -- a crate that depends solely on `obfuscate-integer` (where `cia`
+//! is transitive) cannot resolve them. Add `cia` alongside `obfuscate-integer`.
+//!
+//! **No `#[allow(unused)]` is needed.** The emitted import is
+//! `use ::cia::CustomAssign as _;`, generated *only when a `~` actually
+//! appears* and always paired with the `.custom_assign(..)` call that consumes
+//! it -- so it is never unused. `:=` needs no import at all (it is fully
+//! path-qualified). The `as _` form is anonymous, so several `cai!` in one
+//! scope never collide.
+//!
+//! `cai!` works at statement level (inside a function body) *and* at item
+//! level (`cai! { fn foo() { ...sugar... } }` at module scope), recursing into
+//! every nested block. Its arguments are an opaque token tree that rustc never
+//! parses -- which is exactly why nested `:=` / `~` are accepted at all.
+//!
+//! ## `#[cia]` / `#![cia]` -- reserved slots, sugar NOT implemented yet
+//!
+//! These attribute forms share the exact transformation engine with `cai!`, so
+//! `#[cia] fn foo() {}` and `cai! { fn foo() {} }` are interchangeable in
+//! shape. They cannot carry sugar *today*, for two independent reasons:
+//!
+//! - `#[cia] fn foo() { x := 1; }` -- rustc parses the attributed item before
+//!   expanding it, so `:=` / `~` are parse errors before the macro ever runs.
+//! - `#![cia]` (inner attribute) additionally requires the unstable
+//!   `custom_inner_attributes` feature.
+//!
+//! They are kept as reserved slots wired to the same engine; intended future
+//! usage:
+//!
+//! ```ignore
+//! #[cia]
+//! fn foo() {
+//!     let mut x: i32 := 1; // would expand to CustomInitialize sugar
+//!     x ~ 2;               // would expand to CustomAssign sugar
+//! }
+//! ```
+//!
 //! # Examples
 //! ```no_run
 //! #![feature(bench_black_box)]
 //! use std::hint::black_box;
-//! #[macro_use] // if you want to import the macro
-//! extern crate obfuscate_integer;
-//! use obfuscate_integer::*;
+//! use obfuscate_integer::*; // the glob also brings in the re-exported `cai` / `cia` macros
 //! fn main(){cai!{
 //!     let mut player_hp:Oi32:=500000;
 //!     let mut enemy_hp:Oi32:=1000000;
@@ -58,7 +121,9 @@
 //!     let mut enemy_hp:Oi32:=1000000;
 //!     let mut round:Oi16:=0;
 //!     let mut buffer = String::new();
-//!     } // at least 0.1.0, `cai!` does not support complicated instructions like the following one. it might be solved in future versions.
+//!     // since 0.2.0, `cai!` is a proc macro: it recurses into every nested
+//!     // block, so complicated shapes like the following one are handled too
+//!     // (the old macro_rules `cai!` rejected them).
 //!     if loop{
 //!         round+=1;
 //!         println!("Round {} is comming, player's hp is {} and enemy's hp is {}. Press `Enter` to continue.",&round,&player_hp,&enemy_hp);
@@ -73,7 +138,7 @@
 //!     }else{
 //!         println!("You dead.");
 //!     }
-//! }
+//! }}
 //! ```
 //! # Restrictions
 //! program must be compiled with `overflow-checks = false`, since Debug mode could not handle the highly possible wrapping ops.
@@ -85,6 +150,10 @@
 #![allow(overflowing_literals)]
 include!("custom_ai.rs");
 pub use crate::custom_ops::{CustomAssign, CustomInitialize};
+// 0.2.0: the `cai!` / `#[cia]` sugar macros, re-exported for convenience. They
+// are defined in `cia_macros` and forwarded through the `cia` trait crate; the
+// function-like `cai!` replaces the old `macro_rules!` `cai!` (removed).
+pub use cia::{cai, cia};
 
 macro_rules! Oint_impl {
     ($SelfT:ident,$SelfE:ident,$ActualT:ty,$OET:ident)=>{
@@ -439,6 +508,44 @@ mod tests {
             },
             3
         );
+    }
+
+    // 0.2.0 regression: shapes the old macro_rules `cai!` rejected with hard
+    // errors. The proc macro walks every nested block, so sugar inside an
+    // `if loop { ... } { ... } else { ... }` head/arms transforms like usual.
+    #[test]
+    fn it_works_complicated_shapes() {
+        let r = {
+            cai! {
+                let mut a: i32 := 1;
+                if loop {
+                    a := a + 1;                    // sugar inside the loop body
+                    if a >= 3 { break true }
+                } {
+                    let t: i32 := 10;              // sugar inside the then-arm
+                    assert_eq!(10, t);
+                } else {
+                    // unreachable at runtime (a reaches 3), but must compile
+                    let u: i32 := 0;
+                    assert_eq!(0, u);
+                }
+                a
+            }
+        };
+        assert_eq!(3, r);
+    }
+
+    // plain Rust passes through untouched; no import is emitted when no sugar
+    #[test]
+    fn it_works_passthrough() {
+        let r = {
+            cai! {
+                let mut a: i32 = 1;
+                a += 2;
+                a
+            }
+        };
+        assert_eq!(3, r);
     }
 }
 /*

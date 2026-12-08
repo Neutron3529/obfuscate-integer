@@ -1,0 +1,14 @@
+[package]
+name = "cia_macros"
+version = "0.0.1"
+edition = "2024"
+description = "Proc macros (cai! and #[cia]) for the := / ~ sugar, hand-written token engine (no third-party dependencies)"
+license-file = "../LICENSE"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+
+[dev-dependencies]
+cia = { path = "../cia" }
